@@ -97,6 +97,15 @@ ifneq ($(shell test -d $(LOCAL_PATH)/iso && echo exists), exists)
     $(error iso does not exist, have you run the download script yet ?)
 endif
 
+ISO_STAGING_FILES := $(shell find $(LOCAL_PATH)/iso -type f | sort -r)
+ifeq ($(strip $(ISO_STAGING_FILES)),)
+    $(error iso/ is empty — run bootable/aaropa/download.sh (NOT --initrd-only; it deletes iso/ and only restores initrd_lib) )
+endif
+
+ifneq ($(shell test -f $(LOCAL_PATH)/boot_hybrid.img && echo exists), exists)
+    $(error boot_hybrid.img does not exist, have you run the download script yet ?)
+endif
+
 MOD_DATE := $(shell date +"%Y%m%d%H%M%S"00)
 
 # There are 2 types of labels now, OS_LABEL & DISK_LABEL.
@@ -130,7 +139,7 @@ DISK_LABEL := $(OS_PREFIX_UPPER)_$(DISK_DATE_FORMAT)
 
 BOOT_HYBRID := $(LOCAL_PATH)/boot_hybrid.img
 iso_dir := $(PRODUCT_OUT)/iso
-$(iso_dir): $(shell find $(LOCAL_PATH)/iso -type f | sort -r) | $(ACP)
+$(iso_dir): $(ISO_STAGING_FILES) | $(ACP)
 	$(hide) rm -rf $@
 	$(ACP) -pr $(dir $<) $@
 	$(hide) sed -i "s|OS_TITLE|$(if $(RELEASE_OS_TITLE),$(RELEASE_OS_TITLE),Android-x86)|" $@/boot/grub/grub.cfg
@@ -152,6 +161,35 @@ $(ISO_IMAGE): $(iso_dir) $(BUILT_IMG)
 		-V "$(DISK_LABEL)"
 	$(hide) $(SHA256) $(ISO_IMAGE) | sed "s|$(PRODUCT_OUT)/||" > $(ISO_IMAGE).sha256sum
 	@echo "Package Complete: $(ISO_IMAGE)" >&2
+
+# iso_img must not carry stale packages that other targets legitimately ship:
+# classic TvSettings (shadows TvSettingsTwoPanel, same package name) and
+# NativeInstaller (only meaningful for the native ISO). They may sit in
+# staging from a previous build of another target, so strip them from the
+# packed system.img right before squashing — a clean out is a no-op.
+iso_strip_stamp := $(PRODUCT_OUT)/iso_strip.stamp
+$(iso_strip_stamp): $(BUILT_SYSTEMIMAGE)
+	$(hide) img=$(systemimage_intermediates)/system.img; stg=$(PRODUCT_OUT)/system; \
+	rmcmds=$(PRODUCT_OUT)/iso_strip_rm.cmds; dircmds=$(PRODUCT_OUT)/iso_strip_rmdir.cmds; \
+	: > $$rmcmds; : > $$dircmds; \
+	pkgs="system_ext/priv-app/TvSettings$(if $(filter iso_img_native,$(MAKECMDGOALS)),, system_ext/priv-app/NativeInstaller)"; \
+	for p in $$pkgs; do \
+	  [ -d $$stg/$$p ] || continue; \
+	  find $$stg/$$p \( -type f -o -type l \) | sed "s|^$$stg/|/|" | sed 's/^/rm /' >> $$rmcmds; \
+	  find $$stg/$$p -mindepth 1 -type d | sed "s|^$$stg/|/|" | sort -r | sed 's/^/rmdir /' >> $$dircmds; \
+	  echo "rmdir /$$p" >> $$dircmds; \
+	done; \
+	if [ -s $$rmcmds ]; then \
+	  $(HOST_OUT_EXECUTABLES)/debugfs -w -f $$rmcmds $$img; \
+	  $(HOST_OUT_EXECUTABLES)/debugfs -w -f $$dircmds $$img; \
+	  $(HOST_OUT_EXECUTABLES)/e2fsck -y -f $$img; \
+	  for p in $$pkgs; do rm -rf $$stg/$$p; done; \
+	fi; \
+	touch $@
+
+# Hook always: classic TvSettings is stripped for every image target.
+$(systemimg): $(iso_strip_stamp)
+$(INTERNAL_OTA_PACKAGE_TARGET): $(iso_strip_stamp)
 
 .PHONY: iso_img
 iso_img: $(ISO_IMAGE)
