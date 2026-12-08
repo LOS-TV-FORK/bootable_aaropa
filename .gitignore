@@ -2,7 +2,10 @@ install.sfs*
 initrd_lib.tar.gz*
 grub-rescue.iso*
 boot_hybrid.img*
-iso/
+/iso/
 initrd_lib/
 *.iso
 version.txt
+# Local source-build working dirs (build/aaropa-prebuilt.sh --local)
+.src/
+.cache/
